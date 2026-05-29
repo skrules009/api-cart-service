@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "api-cart-service.fullname" . }}-config
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "api-cart-service.labels" . | nindent 4 }}
+data:
+  connection-string: |
+    Server={{ .Values.database.server }},{{ .Values.database.port }};Database={{ .Values.database.name }};User Id={{ .Values.database.user }};Password={{ .Values.database.password }};Encrypt={{ .Values.database.encrypt }};TrustServerCertificate={{ .Values.database.trustServerCertificate }};Connection Timeout={{ .Values.database.connectionTimeout }};

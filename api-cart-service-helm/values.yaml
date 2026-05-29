@@ -1,0 +1,160 @@
+# Default values for api-cart-service
+
+# SQL Server Dependency - Enable/Disable
+sqlServer:
+  enabled: true
+
+# Namespace where the service will be deployed
+namespace: api-cart
+
+# Replica count
+replicaCount: 1
+
+# Image configuration
+image:
+  repository: nagpcontainer.azurecr.io/api-cart-service
+  tag: latest
+  pullPolicy: Always
+
+# Service configuration
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+  # For NodePort access during testing
+  # type: NodePort
+  # nodePort: 30003
+
+# Ingress configuration (optional)
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: api-cart.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Resource limits and requests
+resources:
+  limits:
+    cpu: 200m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 256Mi
+
+# Health check configuration
+healthCheck:
+  enabled: true
+  readinessProbe:
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  livenessProbe:
+    initialDelaySeconds: 60
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# Database configuration
+database:
+  server: "mssql-service"
+  port: 1433
+  name: "CartServiceDB"
+  user: "appUser"
+  # Password should be provided via secrets
+  password: "Test@7654321"
+  encrypt: "false"
+  trustServerCertificate: "true"
+  connectionTimeout: "30"
+
+# Application settings
+app:
+  environment: "Production"
+  logLevel: "Information"
+
+# Pod configuration
+podAnnotations: {}
+podSecurityContext: {}
+
+# Container security context
+securityContext: {}
+
+# Node selector
+nodeSelector: {}
+
+# Tolerations
+tolerations: []
+
+# Affinity
+affinity: {}
+
+# SQL Server sub-chart configuration
+sql-server:
+  enabled: true
+  namespace: api-cart
+  replicaCount: 1
+  
+  # SQL Server image configuration
+  image:
+    repository: mcr.microsoft.com/mssql/server
+    tag: 2022-latest
+    pullPolicy: IfNotPresent
+  
+  # SQL Server resource configuration - UPDATED FOR PROPER OPERATION
+  resources:
+    limits:
+      cpu: 500m
+      memory: 1Gi
+    requests:
+      cpu: 250m
+      memory: 512Mi
+  
+  # SQL Server configuration
+  sqlServer:
+    acceptEula: "Y"
+    pid: Developer
+    saPassword: "Test@1234567"
+  
+  # Database and app user configuration
+  database:
+    name: "CartServiceDB"
+  
+  appUser:
+    username: "appUser"
+    password: "Test@7654321"
+  
+  # Storage configuration
+  storage:
+    enabled: true
+    size: 5Gi
+    storageClassName: ""
+  
+  # Health checks for SQL Server
+  healthCheck:
+    enabled: true
+    readiness:
+      initialDelaySeconds: 15
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    liveness:
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  
+  # Service configuration
+  service:
+    type: ClusterIP
+    port: 1433
+    targetPort: 1433
+  
+  # Pod and security context
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

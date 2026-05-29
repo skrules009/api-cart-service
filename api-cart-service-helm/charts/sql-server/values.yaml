@@ -1,0 +1,76 @@
+# SQL Server Helm Chart Values
+
+namespace: api-cart
+
+# SQL Server Image
+image:
+  repository: mcr.microsoft.com/mssql/server
+  tag: "2022-latest"
+  pullPolicy: IfNotPresent
+
+# Replica count
+replicaCount: 1
+
+# SQL Server Configuration
+sqlServer:
+  # SA (System Administrator) password
+  saPassword: "Test@1234567"
+  
+  # Product ID (Developer = free license)
+  pid: "Developer"
+  
+  # Accept EULA
+  acceptEula: "Y"
+
+# Application user credentials
+appUser:
+  username: "appUser"
+  password: "Test@7654321"
+
+# Database configuration
+database:
+  name: "CartServiceDB"
+
+# Storage configuration
+storage:
+  enabled: true
+  size: 20Gi
+  storageClassName: ""  # Use default storage class
+
+# Resource limits
+resources:
+    limits:
+      cpu: 500m
+      memory: 1Gi      # Minimum for SQL Server
+    requests:
+      cpu: 250m
+      memory: 512Mi
+
+# Service configuration
+service:
+  type: ClusterIP
+  port: 1433
+  targetPort: 1433
+
+# Health checks
+healthCheck:
+  enabled: true
+  liveness:
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# Node selector
+nodeSelector: {}
+
+# Tolerations
+tolerations: []
+
+# Affinity
+affinity: {}

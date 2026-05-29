@@ -1,0 +1,175 @@
+---
+# Namespace for SQL Server
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sql-server
+
+---
+# Secret for SQL Server credentials
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mssql-sa-secret
+  namespace: sql-server
+type: Opaque
+stringData:
+  sa-password: "Test@1234567"
+  app-user: "appUser"
+  app-password: "Test@7654321"
+
+---
+# ConfigMap for SQL Server initialization script
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mssql-init-script
+  namespace: sql-server
+data:
+  init-db.sql: |
+    -- Wait for SQL Server to start
+    WAITFOR DELAY '00:00:05';
+    
+    -- Create the application database
+    IF NOT EXISTS (SELECT * FROM sys.databases WHERE name = 'CartServiceDB')
+    BEGIN
+        CREATE DATABASE CartServiceDB;
+    END;
+    
+    -- Switch to the new database
+    USE CartServiceDB;
+    
+    -- Create the app user if it doesn't exist
+    IF NOT EXISTS (SELECT * FROM sys.sql_logins WHERE name = 'appUser')
+    BEGIN
+        CREATE LOGIN appUser WITH PASSWORD = 'Test@7654321';
+    END;
+    
+    -- Create user in the database
+    IF NOT EXISTS (SELECT * FROM sys.database_principals WHERE name = 'appUser')
+    BEGIN
+        CREATE USER appUser FOR LOGIN appUser;
+    END;
+    
+    -- Grant permissions to the app user
+    ALTER ROLE db_owner ADD MEMBER appUser;
+
+---
+# PersistentVolumeClaim for SQL Server data
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mssql-data-pvc
+  namespace: sql-server
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+# StatefulSet for SQL Server
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mssql-server
+  namespace: sql-server
+spec:
+  serviceName: mssql-service
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mssql-server
+  template:
+    metadata:
+      labels:
+        app: mssql-server
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: mssql
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        ports:
+        - containerPort: 1433
+          name: mssql
+        env:
+        - name: ACCEPT_EULA
+          value: "Y"
+        - name: MSSQL_SA_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mssql-sa-secret
+              key: sa-password
+        - name: MSSQL_PID
+          value: "Developer"
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+        volumeMounts:
+        - name: mssql-storage
+          mountPath: /var/opt/mssql
+        - name: init-script
+          mountPath: /scripts
+        livenessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P $MSSQL_SA_PASSWORD -Q "SELECT 1" -C
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P $MSSQL_SA_PASSWORD -Q "SELECT 1" -C
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          timeoutSeconds: 5
+      volumes:
+      - name: init-script
+        configMap:
+          name: mssql-init-script
+      - name: mssql-storage
+        persistentVolumeClaim:
+          claimName: mssql-data-pvc
+
+---
+# Service for SQL Server
+apiVersion: v1
+kind: Service
+metadata:
+  name: mssql-service
+  namespace: sql-server
+spec:
+  selector:
+    app: mssql-server
+  ports:
+  - protocol: TCP
+    port: 1433
+    targetPort: 1433
+  type: ClusterIP
+
+---
+# Service for external access (optional, for local testing)
+apiVersion: v1
+kind: Service
+metadata:
+  name: mssql-service-external
+  namespace: sql-server
+spec:
+  selector:
+    app: mssql-server
+  ports:
+  - protocol: TCP
+    port: 1433
+    targetPort: 1433
+  type: NodePort

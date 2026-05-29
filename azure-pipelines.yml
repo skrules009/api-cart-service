@@ -1,0 +1,308 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  buildConfiguration: 'Release'
+  projectName: 'api-cart-service'
+  acrLoginServer: 'nagpcontainer.azurecr.io'
+  acrRepository: 'api-cart-service'
+  acrServiceConnection: 'my-acr-connection'
+  imageTag: '$(Build.BuildId)'
+  aksClusterName: 'nagp-aks-cluster-new'
+  aksResourceGroup: 'NAGP-DEMO'
+  kubernetesNamespace: 'api-cart'
+  azureSubscriptionId: '9b43e9c9-ccd3-4eeb-837c-f199d9a219a2'
+  azureTenantId: '33534a46-95bb-4d9b-bb5a-0e633778e553'
+
+stages:
+
+# ========== BUILD & PUSH STAGE ==========
+- stage: BuildAndPushToACR
+  displayName: 'Build, Test and Push to ACR'
+  jobs:
+  - job: Build
+    displayName: 'Build, Test, and Push'
+    steps:
+    
+    # 1️⃣ Checkout code
+    - checkout: self
+      displayName: 'Checkout Source Code'
+
+    # 2️⃣ Install .NET 8 SDK
+    - task: UseDotNet@2
+      displayName: 'Install .NET 8 SDK'
+      inputs:
+        packageType: 'sdk'
+        version: '8.0.x'
+    
+    # 3️⃣ Create nuget.config
+    - script: |
+        cat > $(Build.SourcesDirectory)/nuget.config << 'EOF'
+        <?xml version="1.0" encoding="utf-8"?>
+        <configuration>
+          <packageSources>
+            <clear />
+            <add key="nagpfeeds" value="https://pkgs.dev.azure.com/sashuklak/_packaging/nagp-feeds/nuget/v3/index.json" />
+            <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+          </packageSources>
+          <packageSourceCredentials>
+            <nagpfeeds>
+              <add key="Username" value="az" />
+              <add key="ClearTextPassword" value="$(NUGETPAT)" />
+            </nagpfeeds>
+          </packageSourceCredentials>
+        </configuration>
+        EOF
+      displayName: 'Create NuGet Configuration'
+    
+    # 4️⃣ Restore
+    - script: dotnet restore
+      displayName: 'Restore NuGet Packages'
+
+    # 5️⃣ Build
+    - script: dotnet build --configuration $(buildConfiguration) --no-restore
+      displayName: 'Build Project'
+
+    # 6️⃣ Test
+    - script: dotnet test --configuration $(buildConfiguration) --no-build --logger trx
+      displayName: 'Run Unit Tests'
+      continueOnError: true
+
+    # 7️⃣ Publish test results
+    - task: PublishTestResults@2
+      displayName: 'Publish Test Results'
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: 'VSTest'
+        testResultsFiles: '**/*.trx'
+
+    # 8️⃣ Build and Push to ACR
+    - task: Docker@2
+      displayName: 'Build and Push Docker Image to ACR'
+      inputs:
+        containerRegistry: $(acrServiceConnection)
+        repository: $(acrRepository)
+        command: 'buildAndPush'
+        Dockerfile: 'docker'
+        tags: |
+          $(imageTag)
+          latest
+
+    # 9️⃣ Publish Helm chart
+    - task: PublishBuildArtifacts@1
+      displayName: 'Publish Helm Chart'
+      inputs:
+        PathtoPublish: '$(Build.SourcesDirectory)/api-cart-service-helm'
+        ArtifactName: 'helm-chart'
+        publishLocation: 'Container'
+
+    # 🔟 Build summary
+    - script: |
+        echo ""
+        echo "=============================================="
+        echo "✅ BUILD COMPLETED"
+        echo "=============================================="
+        echo "Image: $(acrLoginServer)/$(acrRepository):$(imageTag)"
+        echo ""
+      displayName: 'Build Summary'
+
+# ========== DEPLOY TO AKS STAGE ==========
+- stage: DeployToAKS
+  displayName: 'Deploy to AKS via Helm'
+  dependsOn: BuildAndPushToACR
+  condition: succeeded()
+  jobs:
+  - job: DeployJob
+    displayName: 'Deploy via Helm'
+    steps:
+    
+    # 1️⃣ Download artifacts
+    - task: DownloadBuildArtifacts@0
+      displayName: 'Download Helm Chart'
+      inputs:
+        artifactName: 'helm-chart'
+        downloadPath: '$(System.ArtifactsDirectory)'
+
+    # 2️⃣ Install Helm
+    - task: HelmInstaller@0
+      displayName: 'Install Helm'
+      inputs:
+        helmVersion: '3.20.2'
+
+    # 3️⃣ Login to Azure
+    - script: |
+        az login --service-principal \
+          -u "$(AZURE_CLIENT_ID)" \
+          -p "$(AZURE_CLIENT_SECRET)" \
+          --tenant "$(azureTenantId)"
+        
+        echo "✅ Logged into Azure"
+      displayName: 'Login to Azure'
+
+    # 4️⃣ Get AKS credentials
+    - script: |
+        az aks get-credentials \
+          --resource-group $(aksResourceGroup) \
+          --name $(aksClusterName) \
+          --file $(Agent.TempDirectory)/kubeconfig \
+          --overwrite-existing
+        
+        chmod 600 $(Agent.TempDirectory)/kubeconfig
+        echo "##vso[task.setvariable variable=KUBECONFIG]$(Agent.TempDirectory)/kubeconfig"
+        
+        echo "✅ AKS credentials obtained"
+      displayName: 'Get AKS Credentials'
+      env:
+        AZURE_SUBSCRIPTION_ID: $(azureSubscriptionId)
+
+    # 5️⃣ Verify cluster connection
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo "=== Cluster Info ==="
+        kubectl cluster-info
+        
+        echo ""
+        echo "=== Nodes ==="
+        kubectl get nodes
+      displayName: 'Verify AKS Connection'
+
+    # 6️⃣ Create namespace
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        kubectl create namespace $(kubernetesNamespace) --dry-run=client -o yaml | kubectl apply -f -
+        echo "✅ Namespace ready"
+      displayName: 'Create Namespace'
+
+    # 7️⃣ Create ACR secret
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        ACR_USERNAME=$(az acr credential show --name nagpcontainer --query username -o tsv)
+        ACR_PASSWORD=$(az acr credential show --name nagpcontainer --query passwords[0].value -o tsv)
+        
+        kubectl create secret docker-registry acr-secret \
+          --docker-server=$(acrLoginServer) \
+          --docker-username=$ACR_USERNAME \
+          --docker-password=$ACR_PASSWORD \
+          --docker-email=deployer@example.com \
+          --namespace=$(kubernetesNamespace) \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        echo "✅ ACR secret created"
+      displayName: 'Create ACR Secret'
+
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo "Updating Helm dependencies..."
+        cd $(System.ArtifactsDirectory)/helm-chart
+        helm dependency update
+        
+        echo "✅ Helm dependencies updated"
+      displayName: 'Update Helm Dependencies'
+
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo "Deploying via Helm (with SQL Server)..."
+        helm upgrade api-cart-service $(System.ArtifactsDirectory)/helm-chart \
+          --namespace $(kubernetesNamespace) \
+          --set image.repository=$(acrLoginServer)/$(acrRepository) \
+          --set image.tag=$(imageTag) \
+          --set image.pullPolicy=IfNotPresent \
+          --set healthCheck.enabled=false \
+          --set sqlServer.enabled=true \
+          --install \
+          --create-namespace \
+          --wait \
+          --timeout 10m
+        
+        echo "✅ Helm deployment completed"
+      displayName: 'Deploy via Helm'
+
+    # 9️⃣ Wait for rollout
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo "Waiting for deployment to be ready..."
+        kubectl rollout status deployment/api-cart-service \
+          -n $(kubernetesNamespace) \
+          --timeout=5m
+        
+        echo "✅ Deployment is ready"
+      displayName: 'Wait for Rollout'
+
+    # 🔟 Get deployment status
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo ""
+        echo "=== APPLICATION DEPLOYMENT STATUS ==="
+        kubectl get deployment -n $(kubernetesNamespace) -o wide
+        
+        echo ""
+        echo "=== APPLICATION PODS ==="
+        kubectl get pods -n $(kubernetesNamespace) -o wide
+        
+        echo ""
+        echo "=== APPLICATION SERVICES ==="
+        kubectl get svc -n $(kubernetesNamespace) -o wide
+        
+        echo ""
+        echo "=== SQL SERVER STATUS ==="
+        kubectl get all -n sql-server
+      displayName: 'Show Deployment Status'
+
+    # 1️⃣1️⃣ Show logs
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo ""
+        echo "=== APPLICATION LOGS ==="
+        kubectl logs -n $(kubernetesNamespace) \
+          -l app.kubernetes.io/name=api-cart-service \
+          --all-containers=true \
+          --tail=50 || echo "Logs not yet available"
+        
+        echo ""
+        echo "=== SQL SERVER LOGS ==="
+        kubectl logs -n sql-server \
+          -l app=sql-server \
+          --tail=30 || echo "SQL Server logs not available"
+      displayName: 'Show Logs'
+      continueOnError: true
+
+    # 1️⃣2️⃣ Final summary
+    - script: |
+        export KUBECONFIG=$(KUBECONFIG)
+        
+        echo ""
+        echo "=============================================="
+        echo "✅ FULL DEPLOYMENT SUCCESSFUL"
+        echo "=============================================="
+        echo "Cluster: $(aksClusterName)"
+        echo "Resource Group: $(aksResourceGroup)"
+        echo ""
+        echo "Application:"
+        echo "  Namespace: $(kubernetesNamespace)"
+        echo "  Service: api-cart-service"
+        echo "  Image: $(acrLoginServer)/$(acrRepository):$(imageTag)"
+        echo ""
+        echo "Database:"
+        echo "  Namespace: sql-server"
+        echo "  Service: mssql-service"
+        echo "  Database: CartServiceDB"
+        echo ""
+        echo "To access your service:"
+        echo "  kubectl port-forward -n $(kubernetesNamespace) svc/api-cart-service 8080:8080"
+        echo ""
+        echo "Then visit:"
+        echo "  http://localhost:8080/swagger/index.html"
+        echo ""
+      displayName: 'Deployment Summary'

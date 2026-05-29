@@ -1,0 +1,13 @@
+apiVersion: v2
+name: sql-server
+description: SQL Server deployment for API Cart Service
+type: application
+version: 1.0.0
+appVersion: "2022"
+keywords:
+  - sql-server
+  - database
+  - mssql
+maintainers:
+  - name: Development Team
+    email: dev@example.com
